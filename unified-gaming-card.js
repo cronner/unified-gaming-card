@@ -1,4 +1,4 @@
-// Unified Gaming Card v1.4.0
+// Unified Gaming Card v1.4.1
 if (!customElements.get("ha-panel-lovelace")) {
   await customElements.whenDefined("ha-panel-lovelace");
 }
@@ -483,18 +483,13 @@ class UnifiedGamingCard extends LitElement {
   _mergeGame(entry) {
     const valid = value => typeof value === "string" && value.trim() && !["unknown", "unavailable", "none"].includes(value.toLowerCase()) ? value : null;
     const dg = valid(entry.discord_game);
-    const dgDetails = valid(entry.discord_game_details);
+    if (dg) return { game: dg, details: valid(entry.discord_game_details), source: "discord" };
     const xg = valid(entry.xbox_game);
+    if (xg) return { game: xg, details: null, source: "xbox" };
     for (const sg of entry.steam_games) {
       const game = valid(sg);
-      if (dg && game) return { game: dg, details: dgDetails, source: "discord" };
-      if (dg) return { game: dg, details: dgDetails, source: "discord" };
-      if (xg && game) return { game: xg, details: null, source: "xbox" };
-      if (xg) return { game: xg, details: null, source: "xbox" };
       if (game) return { game, details: null, source: "steam" };
     }
-    if (dg) return { game: dg, details: dgDetails, source: "discord" };
-    if (xg) return { game: xg, details: null, source: "xbox" };
     return null;
   }
 
@@ -772,6 +767,20 @@ class UnifiedGamingCard extends LitElement {
     }
   }
 
+  _platformStateLabel(state) {
+    if (state === "unavailable") return "Utilgængelig";
+    if (state === "unknown") return "Ukendt";
+    const normalized = { away: "idle", snooze: "dnd", busy: "dnd", looking_to_play: "online", looking_to_trade: "online" }[state] || state;
+    return this._stateLabel(normalized);
+  }
+
+  _avatarSrc(entry) {
+    const avatar = entry.merged_avatar;
+    if (!avatar || !entry.discord_entity) return avatar;
+    if (/[?&]size=\d+/.test(avatar)) return avatar.replace(/([?&])size=\d+/, "$1size=128");
+    return avatar + (avatar.includes("?") ? "&" : "?") + "size=128";
+  }
+
   _handleAction(entry, trigger) {
     const action = this.config.click_action || "popup";
     const target = this.config.click_action_target || "";
@@ -840,7 +849,7 @@ class UnifiedGamingCard extends LitElement {
         ${elapsed ? html`<p class="details-note">Sessionstid fra Gaming Status</p>` : ""}
         ${has(entry.merged_game?.details) ? html`<p>${entry.merged_game.details}</p>` : ""}
         <dl>${platforms.map(platform => html`
-          <dt>${platform.name}</dt><dd>${platform.state === "unavailable" ? "Utilgængelig" : platform.state === "unknown" ? "Ukendt" : this._stateLabel(({ away: "idle", snooze: "dnd" })[platform.state] || platform.state)}
+          <dt>${platform.name}</dt><dd>${this._platformStateLabel(platform.state)}
             ${has(platform.game) ? html`<div>${platform.game}</div>` : ""}
             ${platform.last ? html`<div class="details-note">Sidst online: ${platform.last}</div>` : ""}</dd>`)}
           <dt>Billedkilde</dt><dd>${imageUrl ? html`${sourceLabel[imageSource] || imageSource}
@@ -877,7 +886,7 @@ class UnifiedGamingCard extends LitElement {
         ${bgImg ? html`<img src="${bgImg}" class="steam-game-bg" @error=${() => this._imageError(entry, fallback, bgImg)}>` : ""}
         <div class="steam-user ${compact ? "compact" : ""}">
           <div class="avatar-wrap ${state}">
-            ${avatar ? html`<img src="${avatar}${entry.discord_entity ? '?size=128' : ''}" class="steam-avatar ${state}" onerror="this.style.display='none'">` : html`<div class="steam-avatar ${state}"></div>`}
+            ${avatar ? html`<img src="${this._avatarSrc(entry)}" class="steam-avatar ${state}" onerror="this.style.display='none'">` : html`<div class="steam-avatar ${state}"></div>`}
             ${voice && voiceStyle === "overlay" ? html`
             <div class="voice-status-overlay voice-status-left">
               ${entry.discord_voice_mute ? html`<ha-icon icon="mdi:microphone-off" class="voice-status-icon"></ha-icon>` : ""}
@@ -964,15 +973,16 @@ class UnifiedGamingCard extends LitElement {
 
     const viewMode = this.config.view_mode || "grid";
     const visibleUsers = [...activeNotInVoice, ...(!hideOffline ? offlineNotInVoice : [])].sort(gamingFirst);
+    const offlineCount = this._entities.filter(e => e.merged_status.status === "offline").length;
 
     return html`
       <ha-card style="${cardStyle}">
         <div class="card-header">
           ${this.config.title ? html`<div class="name">${this.config.title}</div>` : html`<div></div>`}
-          ${showToggle && groups.offline.length > 0
+          ${showToggle && offlineCount > 0
             ? html`<div class="toggle-btn" @click=${this._toggleOffline}>
                 <ha-icon icon="${hideOffline ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>
-                <span>${hideOffline ? "Vis offline (" + groups.offline.length + ")" : "Skjul offline"}</span>
+                <span>${hideOffline ? "Vis offline (" + offlineCount + ")" : "Skjul offline"}</span>
               </div>`
             : ""}
         </div>

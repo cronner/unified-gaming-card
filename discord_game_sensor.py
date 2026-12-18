@@ -41,6 +41,7 @@ _PATTERN_NO_SIZE = re.compile(
 
 steam_app_list = []
 steam_app_dict = {}
+steam_image_cache = {}
 
 PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
     vol.Required(CONF_ACCESS_TOKEN): cv.string,
@@ -80,11 +81,20 @@ async def async_setup_entry(
     bot._dc_game_connected = False
     bot_shutting_down = False
     disconnect_grace_task: Union[asyncio.Task, None] = None
+    reconnect_task: Union[asyncio.Task, None] = None
 
     # noinspection PyUnusedLocal
-    async def async_stop_server(event):
-        nonlocal bot_shutting_down
+    async def async_stop_server(event=None):
+        nonlocal bot_shutting_down, reconnect_task
+        if bot_shutting_down:
+            return
         bot_shutting_down = True
+        if reconnect_task is not None and not reconnect_task.done():
+            reconnect_task.cancel()
+        reconnect_task = None
+        refresh_application_lists.cancel()
+        update_voice_durations.cancel()
+        _cancel_disconnect_grace()
         await bot.close()
 
     def _update_all_entity_states():
@@ -133,14 +143,18 @@ async def async_setup_entry(
                 break
             try:
                 _LOGGER.info("Reconnecting Discord bot...")
-                task = asyncio.create_task(bot.start(token))
-                task.add_done_callback(task_callback)
-                return
+                await bot.start(token)
+            except asyncio.CancelledError:
+                raise
             except Exception as err:
                 _LOGGER.error("Failed to reconnect Discord bot: %s", err)
-                delay = min(delay * 2, max_delay)
+            if bot_shutting_down:
+                break
+            _LOGGER.warning("Discord bot connection ended again, scheduling another reconnect")
+            delay = min(delay * 2, max_delay)
 
     def task_callback(task: asyncio.Task):
+        nonlocal reconnect_task
         _cancel_disconnect_grace()
         bot._dc_game_connected = False
         _update_all_entity_states()
@@ -152,7 +166,7 @@ async def async_setup_entry(
             _LOGGER.error("Discord bot task failed with error: %s", exc)
         else:
             _LOGGER.warning("Discord bot task ended unexpectedly")
-        asyncio.ensure_future(_reconnect_bot())
+        reconnect_task = asyncio.ensure_future(_reconnect_bot())
 
     # noinspection PyUnusedLocal
     async def start_server(event):
@@ -162,7 +176,9 @@ async def async_setup_entry(
         task = asyncio.create_task(bot.start(token))
         task.add_done_callback(task_callback)
 
-    hass.bus.async_listen_once("discord_game_setup_finished", start_server)
+    stop_setup_listener = hass.bus.async_listen_once("discord_game_setup_finished", start_server)
+    config_entry.async_on_unload(stop_setup_listener)
+    config_entry.async_on_unload(lambda: hass.async_create_task(async_stop_server()))
 
     @tasks.loop(hours=1)
     async def refresh_application_lists():
@@ -179,13 +195,16 @@ async def async_setup_entry(
                 hours = duration_seconds // 3600
                 minutes = (duration_seconds % 3600) // 60
                 if hours > 0:
-                    watcher.voice_duration = f"{hours}t {minutes:02d}m"
+                    duration = f"{hours}t {minutes:02d}m"
                 elif minutes > 0:
-                    watcher.voice_duration = f"{minutes}m"
+                    duration = f"{minutes}m"
                 else:
-                    watcher.voice_duration = "Nu"
+                    duration = "Nu"
             else:
-                watcher.voice_duration = None
+                duration = None
+            if duration == watcher.voice_duration:
+                continue
+            watcher.voice_duration = duration
             watcher.async_schedule_update_ha_state(False)
             for sensor in watcher.sensors.values():
                 if sensor.hass is not None:
@@ -401,39 +420,51 @@ async def async_setup_entry(
         if steam_app:
             steam_app_id = steam_app["appid"]
             _LOGGER.debug("FOUND Steam app by name = %s", steam_app)
-            timestamp = calendar.timegm(time.gmtime())
-            image_urls = {
-                "game_image_capsule_231x87": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_231x87.jpg?t={timestamp}",
-                "game_image_capsule_467x181": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_467x181.jpg?t={timestamp}",
-                "game_image_capsule_616x353": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_616x353.jpg?t={timestamp}",
-                "game_image_header": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/header.jpg?t={timestamp}",
-                "game_image_hero_capsule": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/hero_capsule.jpg?t={timestamp}",
-                "game_image_library_600x900": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/library_600x900.jpg?t={timestamp}",
-                "game_image_library_hero": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/library_hero.jpg?t={timestamp}",
-                "game_image_logo": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/logo.jpg?t={timestamp}",
-                "game_image_page_bg_raw": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/page_bg_raw.jpg?t={timestamp}",
-            }
-            game_image_logo_png = f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/logo.png?t={timestamp}"
+            cached = steam_image_cache.get(steam_app_id)
+            if cached is None:
+                timestamp = calendar.timegm(time.gmtime())
+                image_urls = {
+                    "game_image_capsule_231x87": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_231x87.jpg?t={timestamp}",
+                    "game_image_capsule_467x181": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_467x181.jpg?t={timestamp}",
+                    "game_image_capsule_616x353": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/capsule_616x353.jpg?t={timestamp}",
+                    "game_image_header": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/header.jpg?t={timestamp}",
+                    "game_image_hero_capsule": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/hero_capsule.jpg?t={timestamp}",
+                    "game_image_library_600x900": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/library_600x900.jpg?t={timestamp}",
+                    "game_image_library_hero": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/library_hero.jpg?t={timestamp}",
+                    "game_image_logo": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/logo.jpg?t={timestamp}",
+                    "game_image_page_bg_raw": f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/page_bg_raw.jpg?t={timestamp}",
+                }
+                game_image_logo_png = f"https://cdn.cloudflare.steamstatic.com/steam/apps/{steam_app_id}/logo.png?t={timestamp}"
 
-            async with aiohttp.ClientSession() as session:
-                async def check_resource_exists(url):
-                    _LOGGER.debug("Checking if web resource [%s] exists", url)
-                    async with session.head(url) as response:
-                        _LOGGER.debug("Resource [%s] response status = %s", url, response.status)
-                        return response.status == 200
+                try:
+                    async with aiohttp.ClientSession() as session:
+                        async def check_resource_exists(url):
+                            _LOGGER.debug("Checking if web resource [%s] exists", url)
+                            async with session.head(url) as response:
+                                _LOGGER.debug("Resource [%s] response status = %s", url, response.status)
+                                return response.status == 200
 
-                results = await asyncio.gather(
-                    *[check_resource_exists(url) for url in image_urls.values()],
-                    check_resource_exists(game_image_logo_png)
-                )
+                        results = await asyncio.gather(
+                            *[check_resource_exists(url) for url in image_urls.values()],
+                            check_resource_exists(game_image_logo_png)
+                        )
+                except (aiohttp.ClientError, asyncio.TimeoutError) as err:
+                    # Do not cache a failed lookup; the next update will try again.
+                    _LOGGER.debug("Steam image check failed: %s", err)
+                    return
 
-                for (attr, url), exists in zip(image_urls.items(), results):
-                    if exists:
-                        setattr(_watcher, attr, url)
+                cached = {
+                    "urls": {attr: url for (attr, url), exists in zip(image_urls.items(), results) if exists},
+                    "logo_png": game_image_logo_png if results[-1] else None,
+                }
+                steam_image_cache[steam_app_id] = cached
 
-                # logo.png overrides logo.jpg if it exists
-                if results[-1]:
-                    _watcher.game_image_logo = game_image_logo_png
+            for attr, url in cached["urls"].items():
+                setattr(_watcher, attr, url)
+
+            # logo.png overrides logo.jpg if it exists
+            if cached["logo_png"]:
+                _watcher.game_image_logo = cached["logo_png"]
 
     @bot.event
     async def on_ready():
@@ -564,10 +595,10 @@ async def async_setup_entry(
 
     @bot.event
     async def on_raw_reaction_add(payload: RawReactionActionEvent):
-        channel_id = payload.channel_id
-        _channel: GuildChannel = await bot.fetch_channel(channel_id)
         _member: Member = payload.member
-        _chan = channels.get("{}".format(_channel))
+        if _member is None:
+            return
+        _chan = channels.get(str(payload.channel_id))
         if _chan:
             _chan._state = _member.display_name
             _chan._last_user = _member.display_name
@@ -576,7 +607,7 @@ async def async_setup_entry(
     watchers = {}
     voice_join_times = {}  # user_id -> join_timestamp
     for member in config.get(CONF_MEMBERS):
-        if re.match(r"^\d{,20}", str(member)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
+        if re.fullmatch(r"\d{1,20}", str(member)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
             user = await bot.fetch_user(member)
             if user:
                 watcher: DiscordAsyncMemberState = \
@@ -585,15 +616,15 @@ async def async_setup_entry(
 
     channels = {}
     for channel in config.get(CONF_CHANNELS):
-        if re.match(r"^\d{,20}", str(channel)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
+        if re.fullmatch(r"\d{1,20}", str(channel)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
             chan: GuildChannel = await bot.fetch_channel(channel)
             if chan:
                 ch: DiscordAsyncReactionState = DiscordAsyncReactionState(hass, bot, chan.name, chan.id)
-                channels[ch.name] = ch
+                channels[str(chan.id)] = ch
 
     voice_channels = {}
     for channel in config.get(CONF_VOICE_CHANNELS, []):
-        if re.match(r"^\d{,20}", str(channel)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
+        if re.fullmatch(r"\d{1,20}", str(channel)):  # Up to 20 digits because 2^64 (snowflake-length) is 20 digits long
             chan = await bot.fetch_channel(channel)
             if chan:
                 vch: DiscordAsyncVoiceChannelState = DiscordAsyncVoiceChannelState(hass, bot, chan.name, chan.id, entities_disabled_default)

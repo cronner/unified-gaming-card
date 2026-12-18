@@ -274,8 +274,9 @@ TALE 1 (5) · 3:38
 Shows how long the voice call has been active. Updates every minute.
 
 **Format:**
-- Under 1 hour: `"45"` (minutes only)
-- Over 1 hour: `"1:45"` (hours:minutes)
+- Under 1 hour: `"45m"` (minutes)
+- Over 1 hour: `"1t 45m"` (hours and minutes)
+- Under 1 minute: `"Nu"`
 
 **Requires:** Modified `discord_game` integration with voice duration tracking (included in this repo as `discord_game_sensor.py`).
 
@@ -400,7 +401,7 @@ To enable voice duration tracking, replace the `sensor.py` file in your `discord
 - Tracks when users join/leave voice channels
 - Updates duration every minute
 - Creates new sensor: `sensor.discord_user_<id>_voice_duration`
-- Format: `"45"` (minutes) or `"1:45"` (hours:minutes)
+- Format: `"45m"` (minutes), `"1t 45m"` (hours and minutes), or `"Nu"`
 
 **Installation:**
 1. Copy `discord_game_sensor.py` to `custom_components/discord_game/sensor.py`

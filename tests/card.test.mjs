@@ -204,3 +204,41 @@ test('expired negative search cache allows a new lookup', async () => {
   assert.equal(calls, 1);
   assert.ok(context.Card._steamCache.get('ark').expires > Date.now());
 });
+test('offline toggle stays available when offline users start hidden', () => {
+  const { card } = setup();
+  card.setConfig({ users: [{ name: 'Player 1', steam: 'sensor.steam_player_1' }], hide_offline: true });
+  card.hass = { states: { 'sensor.steam_player_1': state('offline') } };
+  assert.match(card.render(), /Vis offline \(1\)/);
+  assert.ok(!card.render().includes('Player 1'));
+  card._toggleOffline();
+  assert.match(card.render(), /Skjul offline/);
+  assert.ok(card.render().includes('Player 1'));
+  card._toggleOffline();
+  assert.match(card.render(), /Vis offline \(1\)/);
+});
+test('Discord avatar size parameter is replaced, not appended twice', () => {
+  const { card } = setup();
+  assert.equal(card._avatarSrc({ merged_avatar: 'https://cdn.discordapp.com/avatars/1/a.png?size=1024', discord_entity: {} }), 'https://cdn.discordapp.com/avatars/1/a.png?size=128');
+  assert.equal(card._avatarSrc({ merged_avatar: 'https://cdn.discordapp.com/avatars/1/a.png', discord_entity: {} }), 'https://cdn.discordapp.com/avatars/1/a.png?size=128');
+  assert.equal(card._avatarSrc({ merged_avatar: 'https://avatars.steamstatic.com/abc_full.jpg', discord_entity: null }), 'https://avatars.steamstatic.com/abc_full.jpg');
+  assert.equal(card._avatarSrc({ merged_avatar: 'https://cdn.example/a.png?x=1', discord_entity: {} }), 'https://cdn.example/a.png?x=1&size=128');
+});
+test('popup shows Steam preset states as labels', () => {
+  const { card } = setup();
+  card._hass = { states: {}, config: {} };
+  const player = { ...entry(), profile_index: 0, steam_entities: [{ state: 'busy', attributes: {} }], steam_games: [null], merged_images: null, discord_entity: null, xbox_entity: null };
+  card._entities = [player]; card._selectedPlayer = 0;
+  assert.match(card._renderDetails(), /Forstyr ikke/);
+  player.steam_entities[0].state = 'looking_to_play';
+  assert.match(card._renderDetails(), /Online/);
+  player.steam_entities[0].state = 'away';
+  assert.match(card._renderDetails(), /Inaktiv/);
+});
+test('game priority is Discord over Xbox over Steam', () => {
+  const { card } = setup();
+  const flattened = entry2 => entry2 && [entry2.game, entry2.details, entry2.source];
+  assert.deepEqual(flattened(card._mergeGame({ discord_game: 'A', discord_game_details: 'Ranked', xbox_game: 'B', steam_games: ['C'] })), ['A', 'Ranked', 'discord']);
+  assert.deepEqual(flattened(card._mergeGame({ discord_game: null, xbox_game: 'B', steam_games: ['C'] })), ['B', null, 'xbox']);
+  assert.deepEqual(flattened(card._mergeGame({ discord_game: 'unknown', xbox_game: null, steam_games: [null, 'C'] })), ['C', null, 'steam']);
+  assert.equal(card._mergeGame({ discord_game: null, xbox_game: null, steam_games: [] }), null);
+});

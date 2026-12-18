@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Keep the offline toggle visible when `hide_offline` is true, so hidden offline users can be shown again.
+- Replace the Discord avatar `size` parameter instead of appending a second one.
+- Translate Steam preset states (`busy`, `looking_to_play`, `looking_to_trade`, `away`, `snooze`) in the player popup.
+- Simplify game priority merging (Discord > Xbox > Steam).
+- Discord sensor: reject non-numeric member and channel IDs in config.
+- Discord sensor: stop the loops and close the bot when the config entry is unloaded.
+- Discord sensor: cache Steam image lookups per app ID and keep image URLs stable.
+- Discord sensor: update voice duration sensors only when the text changes.
+- Discord sensor: ignore reactions without a member and key channels by channel ID.
+- Discord sensor: reconnect attempts now catch `bot.start` errors and keep exponential backoff.
+
 ## v1.4.1
 
 - Restore session time for every player without configuration: a Gaming Status sensor is
